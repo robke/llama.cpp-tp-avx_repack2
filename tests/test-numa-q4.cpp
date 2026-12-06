@@ -151,7 +151,7 @@ static void fallback_controls() {
                      ggml_new_tensor_2d(ctx.get(), GGML_TYPE_Q6_K, QK_K, 8),
                      ggml_new_tensor_3d(ctx.get(), GGML_TYPE_Q4_K, QK_K, 8, 2)}) {
         t->flags |= GGML_TENSOR_FLAG_MATMUL_WEIGHT;
-        check(!ggml_backend_cpu_repack_q4_K_alias(t), "unsupported weight accepted");
+        check(!ggml_backend_cpu_repack_numa_alias(t), "unsupported weight accepted");
     }
 }
 
@@ -163,9 +163,9 @@ static void test(const matrix & m, const char * activations) {
     ggml_backend_buffer_ptr owner(ggml_backend_buft_alloc_buffer(cpu, bytes));
     check(owner && ggml_backend_tensor_alloc(owner.get(), t, ggml_backend_buffer_get_base(owner.get())) == GGML_STATUS_SUCCESS,
           "could not allocate test tensor");
-    check(!ggml_backend_cpu_repack_q4_K_alias(t), "unmarked tensor was packed");
+    check(!ggml_backend_cpu_repack_numa_alias(t), "unmarked tensor was packed");
     t->flags |= GGML_TENSOR_FLAG_MATMUL_WEIGHT;
-    ggml_backend_buffer_ptr alias(ggml_backend_cpu_repack_q4_K_alias(t));
+    ggml_backend_buffer_ptr alias(ggml_backend_cpu_repack_numa_alias(t));
     check(alias != nullptr, "supported matrix rejected");
     t->buffer = alias.get();
     ggml_backend_buffer_init_tensor(alias.get(), t);

@@ -17,6 +17,9 @@
 #include <cstdio>  // for GGML_ASSERT
 
 #include "repack.h"
+#if defined(__AVX512BW__) && defined(__AVX512F__)
+#include "arch/x86/numa-q3.h"
+#endif
 
 #if defined(__GNUC__)
 #pragma GCC diagnostic ignored "-Woverlength-strings"
@@ -4238,6 +4241,21 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS>
 int repack(struct ggml_tensor *, const void *, size_t);
 
 // TODO: generalise.
+#if defined(__AVX512BW__) && defined(__AVX512F__)
+template <> int repack<block_q3_K, 8, 16>(ggml_tensor * t, const void * data, size_t size) {
+    if (t->ne[1] % numa_q3::rows || size != ggml_nbytes(t)) return -1;
+    const auto * src = static_cast<const block_q3_K *>(data);
+    auto * dst = static_cast<numa_q3::tile *>(t->data);
+    const int blocks = t->ne[0] / QK_K;
+    for (int64_t r = 0; r < ggml_nrows(t); r += numa_q3::rows) {
+        for (int b = 0; b < blocks; ++b, ++dst) {
+            for (int i = 0; i < numa_q3::rows; ++i) numa_q3::pack_row(*dst,i,src[(r+i)*blocks+b]);
+        }
+    }
+    return 0;
+}
+#endif
+
 template <> int repack<block_q1_0, 4, 4>(struct ggml_tensor * t, const void * data, size_t data_size) {
     return repack_q1_0_to_q1_0_4_bl(t, 4, data, data_size);
 }
@@ -4340,6 +4358,19 @@ template <> int repack<block_q2_K, 1, 16>(struct ggml_tensor * t, const void * d
 // gemv
 template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PARAM_TYPE>
 void gemv(int, float *, size_t, const void *, const void *, int, int);
+
+#if defined(__AVX512BW__) && defined(__AVX512F__)
+template <> void gemv<block_q3_K, 8, 16, GGML_TYPE_Q8_K>(int n, float * s, size_t stride, const void * vx, const void * vy, int nr, int nc) {
+    const int blocks = n / QK_K;
+    const auto * w = static_cast<const numa_q3::tile *>(vx);
+    const auto * x = static_cast<const block_q8_K *>(vy);
+    for (int i = 0; i < nr; i += 1) {
+        for (int r = 0; r < nc; r += numa_q3::rows) {
+            numa_q3::dot<1>(blocks, w + r/numa_q3::rows*blocks, x + i/1*blocks, s+i*stride+r, stride);
+        }
+    }
+}
+#endif
 
 template <> void gemv<block_q1_0, 4, 4, GGML_TYPE_Q8_0>(int n, float * s, size_t bs, const void * vx, const void * vy, int nr, int nc) {
     ggml_gemv_q1_0_4x4_q8_0(n, s, bs, vx, vy, nr, nc);
@@ -4445,6 +4476,19 @@ template <> void gemv<block_q2_K, 1, 16, GGML_TYPE_Q8_K>(int n, float * s, size_
 // gemm
 template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PARAM_TYPE>
 void gemm(int, float *, size_t, const void *, const void *, int, int);
+
+#if defined(__AVX512BW__) && defined(__AVX512F__)
+template <> void gemm<block_q3_K, 8, 16, GGML_TYPE_Q8_K>(int n, float * s, size_t stride, const void * vx, const void * vy, int nr, int nc) {
+    const int blocks = n / QK_K;
+    const auto * w = static_cast<const numa_q3::tile *>(vx);
+    const auto * x = static_cast<const block_q8_Kx4 *>(vy);
+    for (int i = 0; i < nr; i += 4) {
+        for (int r = 0; r < nc; r += numa_q3::rows) {
+            numa_q3::dot<4>(blocks, w + r/numa_q3::rows*blocks, x + i/4*blocks, s+i*stride+r, stride);
+        }
+    }
+}
+#endif
 
 template <> void gemm<block_q1_0, 4, 4, GGML_TYPE_Q8_0>(int n, float * s, size_t bs, const void * vx, const void * vy, int nr, int nc) {
     ggml_gemm_q1_0_4x4_q8_0(n, s, bs, vx, vy, nr, nc);
@@ -4928,6 +4972,13 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
 }  // namespace ggml::cpu::repack
 
 static const ggml::cpu::tensor_traits * ggml_repack_get_optimal_repack_type(const struct ggml_tensor * cur) {
+#if defined(__AVX512BW__) && defined(__AVX512F__)
+    if (cur->type == GGML_TYPE_Q3_K && (cur->flags & GGML_TENSOR_FLAG_MATMUL_WEIGHT) &&
+            cur->ne[1] % numa_q3::rows == 0 && ggml_cpu_has_avx512()) {
+        static const ggml::cpu::repack::tensor_traits<block_q3_K, 8, 16, GGML_TYPE_Q8_K> q3;
+        return &q3;
+    }
+#endif
     // instance for Q1_0
     static const ggml::cpu::repack::tensor_traits<block_q1_0, 4, 4, GGML_TYPE_Q8_0> q1_0_4x4_q8_0;
     static const ggml::cpu::repack::tensor_traits<block_q1_0, 8, 4, GGML_TYPE_Q8_0> q1_0_4x8_q8_0;
@@ -5299,16 +5350,44 @@ void pack_q4_tile(block_q4_Kx8 * packed, const char * rows, size_t stride, size_
     }
 }
 
-void read_q4_alias(ggml_backend_buffer_t, const ggml_tensor * t, void * data, size_t offset, size_t size) {
-    size_t blocks = t->ne[0] / QK_K;
-    size_t tile = blocks * sizeof(block_q4_Kx8);
-    std::vector<block_q4_K> raw(8 * blocks);
+struct q4_codec {
+    using canonical = block_q4_K;
+    using packed = block_q4_Kx8;
+    static constexpr int rows = 8, width = QK_K;
+    static constexpr auto pack = pack_q4_tile;
+    static constexpr auto unpack = unpack_q4_tile;
+};
+#if defined(__AVX512BW__) && defined(__AVX512F__)
+struct q3_codec {
+    using canonical = block_q3_K;
+    using packed = numa_q3::tile;
+    static constexpr int rows = numa_q3::rows, width = QK_K;
+    static void pack(packed * dst, const char * src, size_t stride, size_t blocks) {
+        for (size_t b = 0; b < blocks; ++b) {
+            for (int r = 0; r < rows; ++r) {
+                canonical v;
+                memcpy(&v, src + r*stride + b*sizeof(v), sizeof(v));
+                numa_q3::pack_row(dst[b],r,v);
+            }
+        }
+    }
+    static void unpack(const packed * src, canonical * dst, size_t blocks) {
+        for (size_t b = 0; b < blocks; ++b)
+            for (int r = 0; r < rows; ++r) numa_q3::unpack_row(src[b],r,dst[r*blocks+b]);
+    }
+};
+#endif
+
+template<class C> void read_alias(ggml_backend_buffer_t, const ggml_tensor * t, void * data, size_t offset, size_t size) {
+    size_t blocks = t->ne[0] / C::width;
+    size_t tile = blocks * sizeof(typename C::packed);
+    std::vector<typename C::canonical> raw(C::rows * blocks);
     char * out = static_cast<char *>(data);
     while (size) {
         const size_t pos = offset % tile;
         const size_t n = std::min(size, tile - pos);
-        auto * src = static_cast<const block_q4_Kx8 *>(t->data) + offset / tile * blocks;
-        unpack_q4_tile(src, raw.data(), blocks);
+        auto * src = static_cast<const typename C::packed *>(t->data) + offset / tile * blocks;
+        C::unpack(src, raw.data(), blocks);
         memcpy(out, reinterpret_cast<char *>(raw.data()) + pos, n);
         out += n;
         offset += n;
@@ -5316,22 +5395,22 @@ void read_q4_alias(ggml_backend_buffer_t, const ggml_tensor * t, void * data, si
     }
 }
 
-void write_q4_alias(ggml_backend_buffer_t, ggml_tensor * t, const void * data, size_t offset, size_t size) {
-    const size_t blocks = t->ne[0] / QK_K;
-    const size_t tile = blocks * sizeof(block_q4_Kx8);
+template<class C> void write_alias(ggml_backend_buffer_t, ggml_tensor * t, const void * data, size_t offset, size_t size) {
+    const size_t blocks = t->ne[0] / C::width;
+    const size_t tile = blocks * sizeof(typename C::packed);
     const char * src = static_cast<const char *>(data);
-    std::vector<block_q4_K> raw;
+    std::vector<typename C::canonical> raw;
     while (size) {
         const size_t pos = offset % tile;
         const size_t n = std::min(size, tile - pos);
-        auto * dst = static_cast<block_q4_Kx8 *>(t->data) + offset / tile * blocks;
+        auto * dst = static_cast<typename C::packed *>(t->data) + offset / tile * blocks;
         if (n == tile) {
-            pack_q4_tile(dst, src, tile / 8, blocks);
+            C::pack(dst, src, tile / C::rows, blocks);
         } else {
-            raw.resize(8 * blocks);
-            unpack_q4_tile(dst, raw.data(), blocks);
+            raw.resize(C::rows * blocks);
+            C::unpack(dst, raw.data(), blocks);
             memcpy(reinterpret_cast<char *>(raw.data()) + pos, src, n);
-            pack_q4_tile(dst, reinterpret_cast<char *>(raw.data()), tile / 8, blocks);
+            C::pack(dst, reinterpret_cast<char *>(raw.data()), tile / C::rows, blocks);
         }
         src += n;
         offset += n;
@@ -5339,56 +5418,64 @@ void write_q4_alias(ggml_backend_buffer_t, ggml_tensor * t, const void * data, s
     }
 }
 
-void write_q4_alias_2d(ggml_backend_buffer_t buf, ggml_tensor * t, const void * data, size_t offset,
+template<class C> void write_alias_2d(ggml_backend_buffer_t buf, ggml_tensor * t, const void * data, size_t offset,
         size_t size, size_t count, size_t dst_stride, size_t src_stride) {
     const size_t row = t->nb[1];
-    if (size == row && dst_stride == row && offset % (8 * row) == 0 && count % 8 == 0) {
-        auto * out = reinterpret_cast<block_q4_Kx8 *>(static_cast<char *>(t->data) + offset);
-        for (size_t i = 0; i < count; i += 8) {
-            size_t blocks = t->ne[0] / QK_K;
-            pack_q4_tile(out, static_cast<const char *>(data) + i * src_stride, src_stride, blocks);
+    if (size == row && dst_stride == row && offset % (C::rows * row) == 0 && count % C::rows == 0) {
+        auto * out = reinterpret_cast<typename C::packed *>(static_cast<char *>(t->data) + offset);
+        for (size_t i = 0; i < count; i += C::rows) {
+            size_t blocks = t->ne[0] / C::width;
+            C::pack(out, static_cast<const char *>(data) + i * src_stride, src_stride, blocks);
             out += blocks;
         }
     } else {
         for (size_t i = 0; i < count; ++i) {
-            write_q4_alias(buf, t, static_cast<const char *>(data) + i * src_stride, offset + i * dst_stride, size);
+            write_alias<C>(buf, t, static_cast<const char *>(data) + i * src_stride, offset + i * dst_stride, size);
         }
     }
 }
 
-void fill_q4_alias(ggml_backend_buffer_t buf, ggml_tensor * t, uint8_t value, size_t offset, size_t size) {
-    std::vector<char> tmp(std::min(size, size_t(8 * t->nb[1])), value);
+template<class C> void fill_alias(ggml_backend_buffer_t buf, ggml_tensor * t, uint8_t value, size_t offset, size_t size) {
+    std::vector<char> tmp(std::min(size, size_t(C::rows * t->nb[1])), value);
     while (size) {
         size_t n = std::min(tmp.size(), size);
-        write_q4_alias(buf, t, tmp.data(), offset, n);
+        write_alias<C>(buf, t, tmp.data(), offset, n);
         offset += n;
         size -= n;
     }
 }
-} // namespace
-
-ggml_backend_buffer_t ggml_backend_cpu_repack_q4_K_alias(ggml_tensor * t) {
-    if (!(t->flags & GGML_TENSOR_FLAG_MATMUL_WEIGHT) || t->op != GGML_OP_NONE || t->view_src || !t->data ||
-            t->type != GGML_TYPE_Q4_K || ggml_n_dims(t) != 2 || !ggml_is_contiguous(t) ||
-            ggml_is_empty(t) || t->ne[1] % 8 != 0 || !ggml_cpu_has_avx2() || !ggml_repack_get_optimal_repack_type(t)) {
-        return nullptr;
-    }
-    const size_t bytes = ggml_nbytes(t);
-    auto * alias = ggml_backend_cpu_buffer_from_ptr(t->data, bytes);
+template<class C>
+ggml_backend_buffer_t make_alias(ggml_tensor * t) {
+    auto * alias = ggml_backend_cpu_buffer_from_ptr(t->data, ggml_nbytes(t));
     alias->buft = ggml_backend_cpu_repack_buffer_type();
     alias->iface.init_tensor = ggml_backend_cpu_repack_buffer_init_tensor;
-    alias->iface.set_tensor = write_q4_alias;
-    alias->iface.get_tensor = read_q4_alias;
-    alias->iface.set_tensor_2d = write_q4_alias_2d;
-    alias->iface.memset_tensor = fill_q4_alias;
+    alias->iface.set_tensor = write_alias<C>;
+    alias->iface.get_tensor = read_alias<C>;
+    alias->iface.set_tensor_2d = write_alias_2d<C>;
+    alias->iface.memset_tensor = fill_alias<C>;
     alias->iface.cpy_tensor = nullptr;
     alias->usage = GGML_BACKEND_BUFFER_USAGE_WEIGHTS;
-    alias->iface.clear = [](ggml_backend_buffer_t buffer, uint8_t value) {
-        block_q4_K rows[8];
-        memset(rows, value, sizeof(rows));
-        const auto block = make_block_q4_Kx8(rows, 8);
-        auto * dst = static_cast<block_q4_Kx8 *>(ggml_backend_buffer_get_base(buffer));
-        std::fill_n(dst, buffer->size / sizeof(block), block);
+    alias->iface.clear = [](ggml_backend_buffer_t buf, uint8_t value) {
+        typename C::canonical raw[C::rows];
+        memset(raw, value, sizeof(raw));
+        typename C::packed block;
+        C::pack(&block, reinterpret_cast<const char *>(raw), sizeof(raw[0]), 1);
+        auto * dst = static_cast<typename C::packed *>(ggml_backend_buffer_get_base(buf));
+        std::fill_n(dst, buf->size / sizeof(block), block);
     };
     return alias;
+}
+} // namespace
+
+ggml_backend_buffer_t ggml_backend_cpu_repack_numa_alias(ggml_tensor * t) {
+    if (!(t->flags & GGML_TENSOR_FLAG_MATMUL_WEIGHT) || t->op != GGML_OP_NONE || t->view_src || !t->data ||
+            !ggml_is_contiguous(t) || ggml_is_empty(t) || !ggml_cpu_has_avx2() || !ggml_repack_get_optimal_repack_type(t)) {
+        return nullptr;
+    }
+    const int dims = ggml_n_dims(t);
+    if (t->type == GGML_TYPE_Q4_K && dims == 2 && t->ne[1] % q4_codec::rows == 0) return make_alias<q4_codec>(t);
+#if defined(__AVX512BW__) && defined(__AVX512F__)
+    if (t->type == GGML_TYPE_Q3_K && (dims == 2 || dims == 3) && t->ne[1] % q3_codec::rows == 0) return make_alias<q3_codec>(t);
+#endif
+    return nullptr;
 }

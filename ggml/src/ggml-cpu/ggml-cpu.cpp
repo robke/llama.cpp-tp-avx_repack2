@@ -1179,13 +1179,15 @@ static bool ggml_backend_cpu_comm_get_allreduce_op(void * comm_ctx, size_t rank,
 static void * ggml_backend_cpu_get_proc_address(ggml_backend_reg_t reg, const char * name) {
 #if defined(__gnu_linux__) && defined(GGML_USE_CPU_REPACK)
     if (strcmp(name, "ggml_backend_create_matmul_weight_alias") == 0) {
-        const char * enabled = getenv("GGML_CPU_NUMA_REPACK");
-        if (enabled && strcmp(enabled, "1") == 0) {
+        auto enabled = [](const char * name) { const char * v = getenv(name); return v && strcmp(v, "1") == 0; };
+        if (enabled("GGML_CPU_NUMA_REPACK") || enabled("GGML_CPU_NUMA_REPACK_Q3_K")) {
             ggml_backend_create_matmul_weight_alias_t create_alias = [](ggml_tensor * tensor) -> ggml_backend_buffer_t {
                 if (!tensor->buffer || !ggml_backend_cpu_numa_buffer_type_is_numa(tensor->buffer->buft)) {
                     return nullptr;
                 }
-                return ggml_backend_cpu_repack_q4_K_alias(tensor);
+                const char * var = tensor->type == GGML_TYPE_Q3_K ? "GGML_CPU_NUMA_REPACK_Q3_K" : "GGML_CPU_NUMA_REPACK";
+                const char * value = getenv(var);
+                return value && strcmp(value, "1") == 0 ? ggml_backend_cpu_repack_numa_alias(tensor) : nullptr;
             };
             return reinterpret_cast<void *>(create_alias);
         }

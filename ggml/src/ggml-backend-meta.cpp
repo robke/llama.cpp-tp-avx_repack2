@@ -1909,6 +1909,7 @@ static ggml_backend_buffer_t ggml_backend_meta_buffer_type_alloc_buffer_n(ggml_b
         auto create_alias = dev ? (ggml_backend_create_matmul_weight_alias_t) ggml_backend_reg_get_proc_address(
                 ggml_backend_dev_backend_reg(dev), "ggml_backend_create_matmul_weight_alias") : nullptr;
         if (any_nonzero_slice && create_alias) {
+            std::map<ggml_type, std::pair<size_t, size_t>> counts;
             for (int j = 0; j < n_tensors; ++j) {
                 if (!(tensors[j]->flags & GGML_TENSOR_FLAG_MATMUL_WEIGHT) || viewed_weights.count(tensors[j])) {
                     continue;
@@ -1920,10 +1921,17 @@ static ggml_backend_buffer_t ggml_backend_meta_buffer_type_alloc_buffer_n(ggml_b
                 }
                 ggml_tensor * shard = ggml_backend_meta_buffer_simple_tensor(tensors[j], i);
                 if (auto * alias = create_alias(shard)) {
+                    auto & count = counts[shard->type];
+                    ++count.first;
+                    count.second += ggml_nbytes(shard);
                     meta_buf_ctx->weight_aliases.emplace_back(alias);
                     shard->buffer = alias;
                     GGML_ASSERT(ggml_backend_buffer_init_tensor(alias, shard) == GGML_STATUS_SUCCESS);
                 }
+            }
+            for (const auto & item : counts) {
+                GGML_LOG_INFO("NUMA repack: %s %s: %zu weight shards, %zu bytes\n",
+                    ggml_backend_buft_name(simple_buft), ggml_type_name(item.first), item.second.first, item.second.second);
             }
         }
         meta_buf->size = std::max(meta_buf->size, ggml_backend_buffer_get_size(meta_buf_ctx->bufs[i].get()));

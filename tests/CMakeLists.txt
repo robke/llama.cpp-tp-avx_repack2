@@ -389,6 +389,11 @@ if (NOT GGML_BACKEND_DL AND GGML_CPU)
     # these tests use the backends directly and cannot be built with dynamic loading
     llama_build_and_test(test-barrier.cpp  LABEL "main behavior"  LINK ggml)
     llama_build_and_test(test-quantize-fns.cpp  LABEL "main behavior"  LINK ggml)
+    if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
+        llama_build_and_test(test-numa-expert-transfers.cpp LABEL "backend" LINK ggml ggml-cpu)
+        set_tests_properties(test-numa-expert-transfers PROPERTIES SKIP_RETURN_CODE 77
+            ENVIRONMENT "GGML_CPU_NUMA_DEVICES=1;GGML_CPU_NUMA_REPACK_Q3_K=1;GGML_CPU_NUMA_REPACK_MXFP4=1")
+    endif()
     if (GGML_CPU_REPACK AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
         llama_build_and_test(test-numa-format-switches.cpp LABEL "backend" LINK ggml ggml-cpu)
         target_include_directories(test-numa-format-switches PRIVATE ../ggml/src)

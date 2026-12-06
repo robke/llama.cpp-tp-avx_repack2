@@ -11,7 +11,7 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=ON \
   -DGGML_CPU_REPACK=ON -DGGML_OPENMP=ON -DGGML_CUDA=OFF \
   -DLLAMA_BUILD_TESTS=ON -DLLAMA_BUILD_SERVER=ON \
   -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF
-cmake --build build -j28 --target llama-server llama-bench test-numa-q3 test-numa-mxfp4 test-numa-q4 test-numa-format-switches
+cmake --build build -j28 --target llama-server llama-bench test-numa-q3 test-numa-mxfp4 test-numa-q4 test-numa-format-switches test-numa-expert-transfers
 ctest --test-dir build -R 'test-numa-' --output-on-failure
 ```
 
@@ -71,6 +71,8 @@ On the research host, `~/numa-research/formats-2026-12-06/measured.md` and `jour
 The CTests check byte-for-byte reconstruction, unusual metadata bits, partial transfers, missing expert IDs, GEMV, four-row GEMM, tails and routed/broadcast MoE inputs. Each sampled dot is compared with an independent FP64 decode of canonical weights and the exact quantized activation operand. The four-row input is reconstructed from the upstream quantizer. Full-model routing and decision-boundary effects require separate validation.
 
 On this x86 build the canonical Q3 dot keeps eight FP32 partial sums and combines them at the end. The packed kernel sums the integer products of each 256-weight block before one FP32 fused multiply-add per output row. The largest possible absolute integer block sum is 4,194,304, exactly representable in FP32. An independent scalar replay on 1,024 actual Qwen dots reproduced both kernels exactly with their respective reduction orders. The two orders yielded different FP32 results for 793 dots. This accounts for local rounding on those samples. Full-model comparisons also include activation quantization and expert selection.
+
+`test-numa-expert-transfers` sends three experts through the two-device meta buffer, replaces one expert, then reads back all bytes. It covers both split axes and a 15-row-per-rank fallback. The same test runs with `GGML_CPU_REPACK=OFF`.
 
 Use actual tensor slices in either test with `GGUF TENSOR_NAME RANK SPLIT_AXIS [ACTIVATIONS.f32]` after the test executable. The last argument contains contiguous float input rows at the local input width. Example:
 

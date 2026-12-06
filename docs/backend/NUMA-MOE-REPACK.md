@@ -60,6 +60,10 @@ At 28 physical threads, short-context means over three llama-bench repetitions w
 
 In the Qwen expert-gate replay, holding the canonical Q3 dot fixed while switching to the packed expert scheduler raised reused-weight throughput from 15–19 to 59 GB/s per socket. With that scheduler held fixed, the Q3 tile reached 124–127 GB/s. With eight rotating sets the corresponding ranges were 24–25, 49–50 and 53–54 GB/s. These rates count logical weight bytes consumed by the operation.
 
+The maintained Q4-only revision `0d2cc3dd` reached 35.80/7.44 prompt/decode tokens/s on the same dense 32B benchmark. At 56 threads, enabling all format switches reproduced the archived Q4-only dense reference exactly across 63 full vocabularies.
+
+On GPT, the summed gate, up and down expert intervals fell from 25.63 to 14.74 ms per generated token on socket 0 and from 26.80 to 14.87 on socket 1. Each profile captured 288 decode graphs per socket. Both sockets execute concurrently. These master-thread intervals include worker synchronization.
+
 Qwen's real single-slot server processed three 512-token suffixes at a 4096-token cached depth. Q4-only and Q4 + Q3 averaged 3.95 and 5.48 decode tokens/s respectively (64 generated per request). Qwen repacked 376 Q3_K and 186 Q4_K weight shards per socket. GPT repacked 108 MXFP4 shards per socket, covering all three expert projections in 36 layers.
 
 On the 235B Q4 + Q3 configuration at 28 threads, the same PP512 and TG96 measurements at populated depths of 4096, 16384 and 32768 tokens were 22.00/5.63, 10.47/2.29 and 6.09/1.07 tokens/s. At 32K the median decode RSS was 116.9 GiB with zero swap. Two complete PCM intervals in the second decode repeat measured 94.2 GB/s controller reads, 0.13 GB/s incoming UPI and 99% local requests. These figures describe a single configuration; a long-context packing speedup requires a matched control.

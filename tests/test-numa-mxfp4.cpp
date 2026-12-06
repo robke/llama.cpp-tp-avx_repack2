@@ -4,6 +4,8 @@ struct mx_test {
     using weight = block_mxfp4;
     using activation = block_q8_0;
     using activation4 = block_q8_0x4;
+    static constexpr bool upstream_layout = true;
+    static float scale(const activation & b) { return ggml_fp16_to_fp32(b.d); }
     static constexpr int width = QK_MXFP4, rows = 8;
     static constexpr auto wtype = GGML_TYPE_MXFP4, xtype = GGML_TYPE_Q8_0;
     static constexpr auto supported = ggml_cpu_has_avx2;

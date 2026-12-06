@@ -90,6 +90,16 @@ template<class F> static void test(const matrix<F> & m, const char * input_file)
         ggml_backend_tensor_get(w,copy.data(),0,bytes);
         check(std::all_of(copy.begin(),copy.end(),[](auto v){return v==0x41;}),"clear");
         ggml_backend_tensor_set(w,m.blocks.data(),0,bytes);
+        ggml_tensor * upstream = nullptr;
+        ggml_backend_buffer_ptr upstream_buffer;
+        if constexpr (F::upstream_layout) {
+            upstream = ggml_new_tensor_3d(ctx.get(), F::wtype, m.k, m.rows, indexed ? m.experts : 1);
+            upstream_buffer.reset(ggml_backend_buft_alloc_buffer(ggml_backend_cpu_repack_buffer_type(), bytes));
+            check(upstream_buffer && ggml_backend_tensor_alloc(upstream_buffer.get(), upstream,
+                ggml_backend_buffer_get_base(upstream_buffer.get())) == GGML_STATUS_SUCCESS, "upstream allocation");
+            ggml_backend_tensor_set(upstream, m.blocks.data(), 0, bytes);
+            check(!memcmp(w->data, upstream->data, bytes), "layout differs from upstream CPU_REPACK");
+        }
         for (int tokens : {1,4,17}) {
             const int choices=indexed ? 2 : 1;
             const int activations=indexed && tokens!=4 ? choices : 1;
@@ -118,6 +128,7 @@ template<class F> static void test(const matrix<F> & m, const char * input_file)
             for (int j=0;j<tokens*activations;++j) ggml_get_type_traits_cpu(F::xtype)->from_float(inputs+j*m.k,q.data()+j*nb,m.k);
             // The upstream four-row quantizer may round a tie differently.
             // Reconstruct its actual operands for both the FP64 and canonical dot.
+            size_t changed_values = 0, compared_values = 0;
             if (!indexed) {
                 std::vector<typename F::activation4> four(nb);
                 for (int t = 0; t + 4 <= tokens; t += 4) {
@@ -125,9 +136,14 @@ template<class F> static void test(const matrix<F> & m, const char * input_file)
                     for (int b = 0; b < nb; ++b) {
                         for (int lane = 0; lane < 4; ++lane) {
                             auto & v = q[(t + lane) * nb + b];
+                            const float original_delta = F::scale(v);
                             v.d = four[b].d[lane];
+                            const float packed_delta = F::scale(v);
                             for (int k = 0; k < F::width; ++k) {
-                                v.qs[k] = four[b].qs[(k / 8 * 4 + lane) * 8 + k % 8];
+                                const int8_t code = four[b].qs[(k / 8 * 4 + lane) * 8 + k % 8];
+                                changed_values += packed_delta * code != original_delta * v.qs[k];
+                                ++compared_values;
+                                v.qs[k] = code;
                             }
                             F::copy_metadata(v, four[b], lane);
                         }
@@ -138,6 +154,18 @@ template<class F> static void test(const matrix<F> & m, const char * input_file)
             auto * g=ggml_new_graph_custom(graph.get(),32,false);
             ggml_build_forward_expand(g,out);
             check(ggml_graph_compute_with_ctx(graph.get(),g,3)==GGML_STATUS_SUCCESS,"graph failed");
+            if constexpr (F::upstream_layout) {
+                auto * expected = indexed ? ggml_mul_mat_id(graph.get(), upstream, x, ids) :
+                                            ggml_mul_mat(graph.get(), upstream, x);
+                auto * control = ggml_new_graph_custom(graph.get(), 32, false);
+                ggml_build_forward_expand(control, expected);
+                check(ggml_graph_compute_with_ctx(graph.get(), control, 3) == GGML_STATUS_SUCCESS, "upstream graph");
+                check(!memcmp(expected->data, out->data, ggml_nbytes(out)), "output differs from upstream CPU_REPACK");
+            }
+            if (compared_values) {
+                printf("one-row vs four-row upstream quantizer: %zu/%zu effective values differ\n",
+                       changed_values, compared_values);
+            }
             const auto * y=static_cast<const float*>(out->data);
             double diff=0,plain_diff=0,norm=0;
             for (int t=0;t<tokens;++t) for(int j=0;j<choices;++j) {

@@ -4,6 +4,8 @@ struct q3_test {
     using weight = block_q3_K;
     using activation = block_q8_K;
     using activation4 = block_q8_Kx4;
+    static constexpr bool upstream_layout = false;
+    static float scale(const activation & b) { return b.d; }
     static constexpr int width = QK_K, rows = 16;
     static constexpr auto wtype = GGML_TYPE_Q3_K, xtype = GGML_TYPE_Q8_K;
     static constexpr auto supported = ggml_cpu_has_avx512;

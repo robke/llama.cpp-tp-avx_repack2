@@ -60,6 +60,8 @@ At 28 physical threads, short-context means over three llama-bench repetitions w
 
 Qwen's real single-slot server processed three 512-token suffixes at a 4096-token cached depth. Q4-only and Q4 + Q3 averaged 3.95 and 5.48 decode tokens/s respectively (64 generated per request). Qwen repacked 376 Q3_K and 186 Q4_K weight shards per socket. GPT repacked 108 MXFP4 shards per socket, covering all three expert projections in 36 layers.
 
+On the 235B Q4 + Q3 configuration at 28 threads, the same PP512 and TG96 measurements at populated depths of 4096, 16384 and 32768 tokens were 22.00/5.63, 10.47/2.29 and 6.09/1.07 tokens/s. At 32K the median decode RSS was 116.9 GiB with zero swap. Two complete PCM intervals in the second decode repeat measured 94.2 GB/s controller reads, 0.13 GB/s incoming UPI and 99% local requests. These figures describe a single configuration; a long-context packing speedup requires a matched control.
+
 Across the sampled real layer-0 projections, packed arithmetic agreed with an independent FP64 decode of the same quantized operands within 1.6e-7 relative L2. The MX packed storage and all outputs of the tested graphs also matched ordinary upstream CPU_REPACK bit for bit. Full-model logits vary: Qwen Q4-only vs Q4 + Q3 retained 489/504 batched top tokens and 59/63 sequential top tokens. GPT plain TP vs MX retained 499/504 and 61/63. The GPT stock CPU vs stock TP control retained 502/504 and 62/63. Full-model comparisons use identical token histories.
 
 On the research host, `~/numa-research/formats-2026-12-06/measured.md` and `journal.md` contain the full table, raw data paths, workload placement and the status of additional tests.

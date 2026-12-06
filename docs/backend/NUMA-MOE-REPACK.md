@@ -48,6 +48,22 @@ numactl --physcpubind=0-27 ./build/bin/llama-bench -m "$MODEL" -sm tensor \
 * MXFP4 uses upstream `block_mxfp4x8` with eight exponents and eight-byte interleaved nibble payloads. AVX2 lookup-table GEMV and GEMM already implement the E2M1 dot against Q8_0. The NUMA adapter reuses the upstream packer and adds its inverse. Each local weight row must be a whole number of canonical blocks and each output dimension must be divisible by the tile height.
 * Both formats use the CPU_REPACK graph dispatch and its indexed expert scheduler. Upstream scheduling and activation quantizers therefore also affect performance and rounding. The ordinary CPU backend retains its existing default selection.
 
+## Evidence on the two-socket Xeon Gold 6132
+
+At 28 physical threads, short-context means over three llama-bench repetitions were:
+
+| GGUF | Compared modes | Prompt 512 (tokens/s) | Decode 96 (tokens/s) |
+|---|---|---:|---:|
+| Qwen3-235B-A22B-Q3_K_M | Q4-only → Q4 + Q3 | 29.55 → 35.53 | 5.79 → 8.68 |
+| GPT-OSS-120B-MXFP4 | Plain TP → MX | 76.85 → 104.12 | 19.59 → 25.34 |
+| Qwen3-32B-Q4_K_M | Q4-only → all switches | 35.67 → 35.66 | 7.47 → 7.55 |
+
+Qwen's real single-slot server processed three 512-token suffixes at a 4096-token cached depth. Q4-only and Q4 + Q3 averaged 3.95 and 5.48 decode tokens/s respectively (64 generated per request). Qwen repacked 376 Q3_K and 186 Q4_K weight shards per socket. GPT repacked 108 MXFP4 shards per socket, covering all three expert projections in 36 layers.
+
+Across the sampled real layer-0 projections, packed arithmetic agreed with an independent FP64 decode of the same quantized operands within 1.6e-7 relative L2. The MX packed storage and all outputs of the tested graphs also matched ordinary upstream CPU_REPACK bit for bit. Full-model logits vary: Qwen Q4-only vs Q4 + Q3 retained 489/504 batched top tokens and 59/63 sequential top tokens. GPT plain TP vs MX retained 499/504 and 61/63. The GPT stock CPU vs stock TP control retained 502/504 and 62/63. Full-model comparisons use identical token histories.
+
+On the research host, `~/numa-research/formats-2026-12-06/measured.md` and `journal.md` contain the full table, raw data paths, workload placement and the status of additional tests.
+
 ## Arithmetic and upstream maintenance
 
 The CTests check byte-for-byte reconstruction, unusual metadata bits, partial transfers, missing expert IDs, GEMV, four-row GEMM, tails and routed/broadcast MoE inputs. Each sampled dot is compared with an independent FP64 decode of canonical weights and the exact quantized activation operand. The four-row input is reconstructed from the upstream quantizer. Full-model routing and decision-boundary effects require separate validation.

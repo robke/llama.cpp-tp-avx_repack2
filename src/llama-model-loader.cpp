@@ -1293,9 +1293,13 @@ struct ggml_tensor * llama_model_loader::create_tensor(
             op = info.op;
         }
 
-        const bool expert_repack = t_meta->type == GGML_TYPE_Q3_K || t_meta->type == GGML_TYPE_MXFP4;
-        matmul_weight = (op == GGML_OP_MUL_MAT || (expert_repack && op == GGML_OP_MUL_MAT_ID)) &&
-                        info.layer == LLM_TENSOR_LAYER_REPEATING &&
+        // Match CPU_REPACK's dispatch contract before changing the weight's storage.
+        // Ordinary batched weights with a third dimension use the canonical backend.
+        const int weight_dims = ggml_n_dims(t_meta);
+        const bool matrix = op == GGML_OP_MUL_MAT && weight_dims == 2;
+        const bool experts = op == GGML_OP_MUL_MAT_ID && weight_dims == 3 &&
+                             (t_meta->type == GGML_TYPE_Q3_K || t_meta->type == GGML_TYPE_MXFP4);
+        matmul_weight = (matrix || experts) && info.layer == LLM_TENSOR_LAYER_REPEATING &&
                         !(flags & (TENSOR_DUPLICATED | TENSOR_ALLOW_RESHAPE | TENSOR_READ_LAZY));
         // sanity checks
         if (info.layer == LLM_TENSOR_LAYER_INPUT || info.layer == LLM_TENSOR_LAYER_OUTPUT) {

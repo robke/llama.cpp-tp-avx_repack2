@@ -5310,7 +5310,7 @@ ggml_backend_buffer_type_t ggml_backend_cpu_repack_buffer_type(void) {
     return &ggml_backend_cpu_buffer_type_repack;
 }
 
-// An alias has exactly the footprint of eight canonical rows per tile. The
+// Each packed tile occupies exactly as much space as its canonical rows. The
 // containing NUMA allocation owns the pages. The meta buffer owns the alias.
 namespace {
 void unpack_q4_tile(const block_q4_Kx8 * packed, block_q4_K * rows, size_t blocks) {
@@ -5349,6 +5349,36 @@ void pack_q4_tile(block_q4_Kx8 * packed, const char * rows, size_t stride, size_
         packed[b] = make_block_q4_Kx8(lanes, 8);
     }
 }
+
+// Use the upstream x86 eight-row lookup-table kernels and their existing layout.
+struct mx_codec {
+    using canonical = block_mxfp4;
+    using packed = block_mxfp4x8;
+    static constexpr int rows = 8, width = QK_MXFP4;
+    static_assert(sizeof(packed) == rows * sizeof(canonical), "MXFP4 tile size");
+
+    static void pack(packed * dst, const char * src, size_t stride, size_t blocks) {
+        for (size_t b = 0; b < blocks; ++b) {
+            canonical lanes[rows];
+            for (int r = 0; r < rows; ++r) {
+                memcpy(&lanes[r], src + r * stride + b * sizeof(canonical), sizeof(canonical));
+            }
+            dst[b] = make_block_mxfp4x8(lanes, 8);
+        }
+    }
+
+    static void unpack(const packed * src, canonical * dst, size_t blocks) {
+        for (size_t b = 0; b < blocks; ++b) {
+            for (int r = 0; r < rows; ++r) {
+                canonical & out = dst[r * blocks + b];
+                out.e = src[b].e[r];
+                for (int offset = 0; offset < width / 2; offset += 8) {
+                    memcpy(out.qs + offset, src[b].qs + offset * rows + r * 8, 8);
+                }
+            }
+        }
+    }
+};
 
 struct q4_codec {
     using canonical = block_q4_K;
@@ -5473,6 +5503,9 @@ ggml_backend_buffer_t ggml_backend_cpu_repack_numa_alias(ggml_tensor * t) {
         return nullptr;
     }
     const int dims = ggml_n_dims(t);
+    if (t->type == GGML_TYPE_MXFP4 && (dims == 2 || dims == 3) && t->ne[1] % mx_codec::rows == 0) {
+        return make_alias<mx_codec>(t);
+    }
     if (t->type == GGML_TYPE_Q4_K && dims == 2 && t->ne[1] % q4_codec::rows == 0) return make_alias<q4_codec>(t);
 #if defined(__AVX512BW__) && defined(__AVX512F__)
     if (t->type == GGML_TYPE_Q3_K && (dims == 2 || dims == 3) && t->ne[1] % q3_codec::rows == 0) return make_alias<q3_codec>(t);

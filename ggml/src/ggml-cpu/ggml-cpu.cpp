@@ -1179,15 +1179,26 @@ static bool ggml_backend_cpu_comm_get_allreduce_op(void * comm_ctx, size_t rank,
 static void * ggml_backend_cpu_get_proc_address(ggml_backend_reg_t reg, const char * name) {
 #if defined(__gnu_linux__) && defined(GGML_USE_CPU_REPACK)
     if (strcmp(name, "ggml_backend_create_matmul_weight_alias") == 0) {
-        auto enabled = [](const char * name) { const char * v = getenv(name); return v && strcmp(v, "1") == 0; };
-        if (enabled("GGML_CPU_NUMA_REPACK") || enabled("GGML_CPU_NUMA_REPACK_Q3_K")) {
+        static const auto switch_for = [](ggml_type type) -> const char * {
+            switch (type) {
+                case GGML_TYPE_Q4_K:  return "GGML_CPU_NUMA_REPACK";
+                case GGML_TYPE_Q3_K:  return "GGML_CPU_NUMA_REPACK_Q3_K";
+                case GGML_TYPE_MXFP4: return "GGML_CPU_NUMA_REPACK_MXFP4";
+                default:              return nullptr;
+            }
+        };
+        static const auto enabled = [](ggml_type type) {
+            const char * name = switch_for(type);
+            const char * value = name ? getenv(name) : nullptr;
+            return value && strcmp(value, "1") == 0;
+        };
+        if (enabled(GGML_TYPE_Q4_K) || enabled(GGML_TYPE_Q3_K) || enabled(GGML_TYPE_MXFP4)) {
             ggml_backend_create_matmul_weight_alias_t create_alias = [](ggml_tensor * tensor) -> ggml_backend_buffer_t {
-                if (!tensor->buffer || !ggml_backend_cpu_numa_buffer_type_is_numa(tensor->buffer->buft)) {
+                if (!enabled(tensor->type) || !tensor->buffer ||
+                    !ggml_backend_cpu_numa_buffer_type_is_numa(tensor->buffer->buft)) {
                     return nullptr;
                 }
-                const char * var = tensor->type == GGML_TYPE_Q3_K ? "GGML_CPU_NUMA_REPACK_Q3_K" : "GGML_CPU_NUMA_REPACK";
-                const char * value = getenv(var);
-                return value && strcmp(value, "1") == 0 ? ggml_backend_cpu_repack_numa_alias(tensor) : nullptr;
+                return ggml_backend_cpu_repack_numa_alias(tensor);
             };
             return reinterpret_cast<void *>(create_alias);
         }

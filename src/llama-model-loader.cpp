@@ -1293,7 +1293,9 @@ struct ggml_tensor * llama_model_loader::create_tensor(
             op = info.op;
         }
 
-        matmul_weight = (op == GGML_OP_MUL_MAT || (op == GGML_OP_MUL_MAT_ID && t_meta->type == GGML_TYPE_Q3_K)) && info.layer == LLM_TENSOR_LAYER_REPEATING &&
+        const bool expert_repack = t_meta->type == GGML_TYPE_Q3_K || t_meta->type == GGML_TYPE_MXFP4;
+        matmul_weight = (op == GGML_OP_MUL_MAT || (expert_repack && op == GGML_OP_MUL_MAT_ID)) &&
+                        info.layer == LLM_TENSOR_LAYER_REPEATING &&
                         !(flags & (TENSOR_DUPLICATED | TENSOR_ALLOW_RESHAPE | TENSOR_READ_LAZY));
         // sanity checks
         if (info.layer == LLM_TENSOR_LAYER_INPUT || info.layer == LLM_TENSOR_LAYER_OUTPUT) {
@@ -1478,7 +1480,8 @@ struct ggml_tensor * llama_model_loader::create_tensor(
     struct ggml_tensor * tensor = ggml_dup_tensor(ctx, &t_meta);
     ggml_set_name(tensor, ggml_get_name(&t_meta));
     auto * dev = ggml_backend_buft_get_device(buft);
-    if (use_extra_bufts && matmul_weight && (tensor->type == GGML_TYPE_Q4_K || tensor->type == GGML_TYPE_Q3_K) && dev &&
+    if (use_extra_bufts && matmul_weight && (tensor->type == GGML_TYPE_Q4_K ||
+            tensor->type == GGML_TYPE_Q3_K || tensor->type == GGML_TYPE_MXFP4) && dev &&
             ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_META) {
         tensor->flags |= GGML_TENSOR_FLAG_MATMUL_WEIGHT;
     }

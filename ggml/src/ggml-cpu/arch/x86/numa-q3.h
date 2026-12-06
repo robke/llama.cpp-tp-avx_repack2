@@ -46,6 +46,17 @@ inline void pack_row(tile & out, int r, const block_q3_K & in) {
     }
 }
 
+// The meta loader can supply strided GGUF rows or a partial-write staging tile.
+inline void pack_tile(tile * dst, const char * src, size_t stride, size_t blocks) {
+    for (size_t block = 0; block < blocks; ++block) {
+        for (int row = 0; row < rows; ++row) {
+            block_q3_K weight;
+            memcpy(&weight, src + row * stride + block * sizeof(weight), sizeof(weight));
+            pack_row(dst[block], row, weight);
+        }
+    }
+}
+
 inline void unpack_row(const tile & in, int r, block_q3_K & out) {
     out = {};
     out.d = in.d[r];

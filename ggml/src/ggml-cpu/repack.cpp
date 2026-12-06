@@ -4243,14 +4243,15 @@ int repack(struct ggml_tensor *, const void *, size_t);
 // TODO: generalise.
 #if defined(__AVX512BW__) && defined(__AVX512F__)
 template <> int repack<block_q3_K, 8, 16>(ggml_tensor * t, const void * data, size_t size) {
-    if (t->ne[1] % numa_q3::rows || size != ggml_nbytes(t)) return -1;
-    const auto * src = static_cast<const block_q3_K *>(data);
+    if (t->ne[1] % numa_q3::rows || size != ggml_nbytes(t)) {
+        return -1;
+    }
+    const auto * src = static_cast<const char *>(data);
     auto * dst = static_cast<numa_q3::tile *>(t->data);
-    const int blocks = t->ne[0] / QK_K;
-    for (int64_t r = 0; r < ggml_nrows(t); r += numa_q3::rows) {
-        for (int b = 0; b < blocks; ++b, ++dst) {
-            for (int i = 0; i < numa_q3::rows; ++i) numa_q3::pack_row(*dst,i,src[(r+i)*blocks+b]);
-        }
+    const size_t blocks = t->ne[0] / QK_K;
+    const size_t stride = blocks * sizeof(block_q3_K);
+    for (int64_t row = 0; row < ggml_nrows(t); row += numa_q3::rows, dst += blocks) {
+        numa_q3::pack_tile(dst, src + row * stride, stride, blocks);
     }
     return 0;
 }
@@ -4364,9 +4365,9 @@ template <> void gemv<block_q3_K, 8, 16, GGML_TYPE_Q8_K>(int n, float * s, size_
     const int blocks = n / QK_K;
     const auto * w = static_cast<const numa_q3::tile *>(vx);
     const auto * x = static_cast<const block_q8_K *>(vy);
-    for (int i = 0; i < nr; i += 1) {
+    for (int i = 0; i < nr; ++i) {
         for (int r = 0; r < nc; r += numa_q3::rows) {
-            numa_q3::dot<1>(blocks, w + r/numa_q3::rows*blocks, x + i/1*blocks, s+i*stride+r, stride);
+            numa_q3::dot<1>(blocks, w + r / numa_q3::rows * blocks, x + i * blocks, s + i * stride + r, stride);
         }
     }
 }
@@ -4484,7 +4485,7 @@ template <> void gemm<block_q3_K, 8, 16, GGML_TYPE_Q8_K>(int n, float * s, size_
     const auto * x = static_cast<const block_q8_Kx4 *>(vy);
     for (int i = 0; i < nr; i += 4) {
         for (int r = 0; r < nc; r += numa_q3::rows) {
-            numa_q3::dot<4>(blocks, w + r/numa_q3::rows*blocks, x + i/4*blocks, s+i*stride+r, stride);
+            numa_q3::dot<4>(blocks, w + r / numa_q3::rows * blocks, x + i / 4 * blocks, s + i * stride + r, stride);
         }
     }
 }
@@ -5392,18 +5393,13 @@ struct q3_codec {
     using canonical = block_q3_K;
     using packed = numa_q3::tile;
     static constexpr int rows = numa_q3::rows, width = QK_K;
-    static void pack(packed * dst, const char * src, size_t stride, size_t blocks) {
-        for (size_t b = 0; b < blocks; ++b) {
-            for (int r = 0; r < rows; ++r) {
-                canonical v;
-                memcpy(&v, src + r*stride + b*sizeof(v), sizeof(v));
-                numa_q3::pack_row(dst[b],r,v);
+    static constexpr auto pack = numa_q3::pack_tile;
+    static void unpack(const packed * src, canonical * dst, size_t blocks) {
+        for (size_t block = 0; block < blocks; ++block) {
+            for (int row = 0; row < rows; ++row) {
+                numa_q3::unpack_row(src[block], row, dst[row * blocks + block]);
             }
         }
-    }
-    static void unpack(const packed * src, canonical * dst, size_t blocks) {
-        for (size_t b = 0; b < blocks; ++b)
-            for (int r = 0; r < rows; ++r) numa_q3::unpack_row(src[b],r,dst[r*blocks+b]);
     }
 };
 #endif

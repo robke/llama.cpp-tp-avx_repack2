@@ -8,7 +8,9 @@ struct q3_test {
     static float scale(const activation & b) { return b.d; }
     static constexpr int width = QK_K, rows = 16;
     static constexpr auto wtype = GGML_TYPE_Q3_K, xtype = GGML_TYPE_Q8_K;
-    static constexpr auto supported = ggml_cpu_has_avx512;
+    static bool supported() {
+        return ggml_cpu_has_avx512() && __builtin_cpu_supports("avx512bw");
+    }
     static constexpr auto quantize4 = ggml_quantize_mat_q8_K_4x8;
 
     static void copy_metadata(activation & out, const activation4 & tile, int lane) {

@@ -1,0 +1,62 @@
+# NUMA-local Q3_K and MXFP4 weights
+
+These opt-in CPU tensor-parallel paths currently have **research status**. The kernel tests pass on the two-socket Skylake-SP host. Consult the research journal for the separate full-model, performance and release decisions.
+
+## Build and run
+
+Use an x86-64 Linux host with local CPU NUMA devices and a native release build. From the repository root:
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=ON \
+  -DGGML_CPU_REPACK=ON -DGGML_OPENMP=ON -DGGML_CUDA=OFF \
+  -DLLAMA_BUILD_TESTS=ON -DLLAMA_BUILD_SERVER=ON \
+  -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF
+cmake --build build -j28 --target llama-server llama-bench test-numa-q3 test-numa-mxfp4 test-numa-q4
+ctest --test-dir build -R 'test-numa-' --output-on-failure
+```
+
+For Qwen3-235B-A22B-Q3_K_M on the research host:
+
+```sh
+export GGML_CPU_NUMA_DEVICES=1
+export GGML_CPU_NUMA_REPACK=1
+export GGML_CPU_NUMA_REPACK_Q3_K=1
+export GGML_CPU_NUMA_REPACK_MXFP4=0
+MODEL="$HOME/models/Qwen3-235B-A22B-Q3_K_M/Qwen3-235B-A22B-Q3_K_M-00001-of-00003.gguf"
+numactl --physcpubind=0-55 ./build/bin/llama-server -m "$MODEL" \
+  -sm tensor -dev NUMA0,NUMA1 --repack -t 56 -tb 28 -np 1 -c 4096 \
+  -fa on --fit off --load-mode mmap --offline --no-webui --host 127.0.0.1
+```
+
+For GPT-OSS-120B use `MODEL="$HOME/models/gpt-oss-120b-MXFP4.gguf"`, `GGML_CPU_NUMA_REPACK_MXFP4=1` and `GGML_CPU_NUMA_REPACK_Q3_K=0`. The unqualified `GGML_CPU_NUMA_REPACK` switch controls Q4_K. Each switch defaults to off and accepts the literal value `1` to enable it. `--no-repack` disables extra weight buffers. Use the existing CPU affinity map on this host. Let the NUMA devices allocate their own weight shards. On a different host verify CPU IDs with `lscpu -e=CPU,SOCKET,CORE,NODE`.
+
+At startup, each `NUMA repack:` line gives a NUMA buffer, format, actual shard count and packed bytes for that allocation. Sum lines per device and type for the model. Effective eligibility depends on the loaded tensors in each GGUF. The filename describes the model's overall quantization.
+
+For a matched short-context benchmark use `-dev NUMA0/NUMA1` with the bench tool:
+
+```sh
+numactl --physcpubind=0-27 ./build/bin/llama-bench -m "$MODEL" -sm tensor \
+  -dev NUMA0/NUMA1 --repack 1 --load-mode mmap -fa 1 -t 28 -b 512 -ub 512 \
+  -p 512 -n 96 -r 3 -o jsonl --verbose
+```
+
+## Layout and integration
+
+* The model loader marks repeating constant weights used for ordinary or indexed matrix multiplication. The meta backend selects eligible contiguous, unviewed, single-segment shards split on axis 0 or 1. The CPU hook checks the underlying NUMA allocation, format switch, local shape, ISA and available upstream tensor traits. Canonical fallback remains available.
+* A packed alias shares the original allocation and lifetime. Its transfer callbacks implement canonical reads, partial updates, strided writes and clear. The weight footprint stays equal to the canonical footprint. Packing can increase model load time.
+* Q3_K uses 16-row AVX-512F/BW tiles. Each 256-column superblock holds one original FP16 scale per row. Four six-bit group scales occupy three bytes. Eight three-bit biased codes occupy three bytes across the two nibble halves. Each 32-bit SIMD lane corresponds to one output row. Widening unsigned-byte by signed-byte multiplies use Q8_K activations. Subtracting four times the original Q8 group sum recovers signed Q3. The four-row GEMM path accepts GGML's interleaved Q8_K operand. Layout and inner loop reside in `ggml/src/ggml-cpu/arch/x86/numa-q3.h`.
+* MXFP4 uses upstream `block_mxfp4x8` with eight exponents and eight-byte interleaved nibble payloads. AVX2 lookup-table GEMV and GEMM already implement the E2M1 dot against Q8_0. The NUMA adapter reuses the upstream packer and adds its inverse. Each local weight row must be a whole number of canonical blocks and each output dimension must be divisible by the tile height.
+* Both formats use the CPU_REPACK graph dispatch and its indexed expert scheduler. Upstream scheduling and activation quantizers therefore also affect performance and rounding. The ordinary CPU backend retains its existing default selection.
+
+## Arithmetic and upstream maintenance
+
+The CTests check byte-for-byte reconstruction, unusual metadata bits, partial transfers, missing expert IDs, GEMV, four-row GEMM, tails and routed/broadcast MoE inputs. Each sampled dot is compared with an independent FP64 decode of canonical weights and the exact quantized activation operand. The four-row input is reconstructed from the upstream quantizer. Full-model routing and decision-boundary effects require separate validation.
+
+Use actual tensor slices in either test with `GGUF TENSOR_NAME RANK SPLIT_AXIS [ACTIVATIONS.f32]` after the test executable. The last argument contains contiguous float input rows at the local input width. Example:
+
+```sh
+./build/bin/test-numa-mxfp4 "$HOME/models/gpt-oss-120b-MXFP4.gguf" \
+  blk.0.ffn_gate_exps.weight 0 1
+```
+
+When integrating upstream, review storage and graph-dispatch changes in `ggml-backend-meta.cpp`, the CPU alias registration, the CPU_REPACK traits in `repack.cpp`, and the model loader's tensor-use classification. Recheck the upstream MXFP4 block and Q8 interleave definitions. Run all four NUMA CTests, actual-model tensor replay, full-logit comparisons and matched model benchmarks before promoting a revision.

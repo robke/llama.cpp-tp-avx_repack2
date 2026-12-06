@@ -11,7 +11,7 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=ON \
   -DGGML_CPU_REPACK=ON -DGGML_OPENMP=ON -DGGML_CUDA=OFF \
   -DLLAMA_BUILD_TESTS=ON -DLLAMA_BUILD_SERVER=ON \
   -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF
-cmake --build build -j28 --target llama-server llama-bench test-numa-q3 test-numa-mxfp4 test-numa-q4
+cmake --build build -j28 --target llama-server llama-bench test-numa-q3 test-numa-mxfp4 test-numa-q4 test-numa-format-switches
 ctest --test-dir build -R 'test-numa-' --output-on-failure
 ```
 
@@ -59,4 +59,4 @@ Use actual tensor slices in either test with `GGUF TENSOR_NAME RANK SPLIT_AXIS [
   blk.0.ffn_gate_exps.weight 0 1
 ```
 
-When integrating upstream, review storage and graph-dispatch changes in `ggml-backend-meta.cpp`, the CPU alias registration, the CPU_REPACK traits in `repack.cpp`, and the model loader's tensor-use classification. Recheck the upstream MXFP4 block and Q8 interleave definitions. Run all four NUMA CTests, actual-model tensor replay, full-logit comparisons and matched model benchmarks before promoting a revision.
+When integrating upstream, review storage and graph-dispatch changes in `ggml-backend-meta.cpp`, the CPU alias registration, the CPU_REPACK traits in `repack.cpp`, and the model loader's tensor-use classification. Recheck the upstream MXFP4 block and Q8 interleave definitions. Run all NUMA CTests, actual-model tensor replay, full-logit comparisons and matched model benchmarks before promoting a revision.

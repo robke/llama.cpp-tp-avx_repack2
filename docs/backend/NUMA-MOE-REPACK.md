@@ -64,6 +64,8 @@ On the 235B Q4 + Q3 configuration at 28 threads, the same PP512 and TG96 measure
 
 Across the sampled real layer-0 projections, packed arithmetic agreed with an independent FP64 decode of the same quantized operands within 1.6e-7 relative L2. The MX packed storage and all outputs of the tested graphs also matched ordinary upstream CPU_REPACK bit for bit. Full-model logits vary: Qwen Q4-only vs Q4 + Q3 retained 489/504 batched top tokens and 59/63 sequential top tokens. GPT plain TP vs MX retained 499/504 and 61/63. The GPT stock CPU vs stock TP control retained 502/504 and 62/63. Full-model comparisons use identical token histories.
 
+At GPT's highest-KL batched and sequential positions, layer tracing reproduced every stored vocabulary logit in both modes. The first changed expert set was at layer 3 in the batched case and layer 10 in the sequential case. In total 12 of 35 captured batched layers and 17 of 36 sequential layers changed their selected set. Smaller hidden-state differences were already present before those changes.
+
 On the research host, `~/numa-research/formats-2026-12-06/measured.md` and `journal.md` contain the full table, raw data paths, workload placement and the status of additional tests.
 
 ## Arithmetic and upstream maintenance

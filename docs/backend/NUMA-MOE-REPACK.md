@@ -30,7 +30,7 @@ numactl --physcpubind=0-55 ./build/bin/llama-server -m "$MODEL" \
 
 For GPT-OSS-120B use `MODEL="$HOME/models/gpt-oss-120b-MXFP4.gguf"`, `GGML_CPU_NUMA_REPACK_MXFP4=1` and `GGML_CPU_NUMA_REPACK_Q3_K=0`. The unqualified `GGML_CPU_NUMA_REPACK` switch controls Q4_K. Each switch defaults to off and accepts the literal value `1` to enable it. `--no-repack` disables extra weight buffers. Use the existing CPU affinity map on this host. Let the NUMA devices allocate their own weight shards. On a different host verify CPU IDs with `lscpu -e=CPU,SOCKET,CORE,NODE`.
 
-At startup, each `NUMA repack:` line gives a NUMA buffer, format, actual shard count and packed bytes for that allocation. Sum lines per device and type for the model. Effective eligibility depends on the loaded tensors in each GGUF. The filename describes the model's overall quantization.
+For a loader audit add `--log-verbosity 5` to the server command, or `--verbose` to llama-bench. Each startup `NUMA repack:` line gives a NUMA buffer, format, actual shard count and packed bytes for that allocation. Sum lines per device and type for the model. Effective eligibility depends on the loaded tensors in each GGUF. The filename describes the model's overall quantization.
 
 For a matched short-context benchmark use `-dev NUMA0/NUMA1` with the bench tool:
 

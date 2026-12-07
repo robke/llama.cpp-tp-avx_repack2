@@ -1,6 +1,6 @@
 # NUMA-local Q3_K and MXFP4 weights
 
-These opt-in CPU tensor-parallel paths currently have **research status**. The kernel tests pass on the two-socket Skylake-SP host. Consult the research journal for the separate full-model, performance and release decisions.
+The in-house branch `inhouse/numa-moe-repack` provides opt-in Q3_K and MXFP4 packing on CPU NUMA tensor-parallel devices. On the dual-socket Skylake-SP validation host, both release backends reproduced the tested candidate's complete FP32 vocabularies and token histories across 504 batched and 63 sequential positions per model. The same fixtures compared with plain kernels show the numerical differences documented below.
 
 ## Build and run
 
@@ -66,7 +66,9 @@ On GPT, the summed gate, up and down expert intervals fell from 25.63 to 14.74 m
 
 Qwen's real single-slot server processed three 512-token suffixes at a 4096-token cached depth. Q4-only and Q4 + Q3 averaged 3.95 and 5.48 decode tokens/s respectively (64 generated per request). Qwen repacked 376 Q3_K and 186 Q4_K weight shards per socket. GPT repacked 108 MXFP4 shards per socket, covering all three expert projections in 36 layers.
 
-On the 235B Q4 + Q3 configuration at 28 threads, the same PP512 and TG96 measurements at populated depths of 4096, 16384 and 32768 tokens were 22.00/5.63, 10.47/2.29 and 6.09/1.07 tokens/s. At 32K the median decode RSS was 116.9 GiB with zero swap. Two complete PCM intervals in the second decode repeat measured 94.2 GB/s controller reads, 0.13 GB/s incoming UPI and 99% local requests. These figures describe a single configuration; a long-context packing speedup requires a matched control.
+On the 235B Q4 + Q3 configuration at 28 threads, the same PP512 and TG96 measurements at populated depths of 4096, 16384 and 32768 tokens were 22.00/5.63, 10.47/2.29 and 6.09/1.07 tokens/s. At 32K the median decode RSS was 116.9 GiB with zero swap. Two complete PCM intervals in the second decode repeat measured 94.2 GB/s controller reads, 0.13 GB/s incoming UPI and 99% local requests. The matched Q4-only decode rates at those depths were 4.35, 2.17 and 1.04 tokens/s. GPT-OSS plain TP versus MX at the same depths reached 14.61/17.23, 8.96/10.90 and 5.94/6.54 decode tokens/s.
+
+GPT's real server averaged 15.44 → 20.04 decode tokens/s at short context and 11.93 → 15.65 with a 4096-token cached prefix. At short context, synchronized package-plus-DIMM energy per generated token was 43.90 → 27.58 J on Qwen (Q4 → Q4+Q3) and 14.81 → 10.89 J on GPT (plain TP → MX). Separate controller passes measured 11.31 → 11.29 and 3.74 → 3.73 GB read/token respectively.
 
 Across the sampled real layer-0 projections, packed arithmetic agreed with an independent FP64 decode of the same quantized operands within 1.6e-7 relative L2. The MX packed storage and all outputs of the tested graphs also matched ordinary upstream CPU_REPACK bit for bit. Full-model logits vary: Qwen Q4-only vs Q4 + Q3 retained 489/504 batched top tokens and 59/63 sequential top tokens. GPT plain TP vs MX retained 499/504 and 61/63. The GPT stock CPU vs stock TP control retained 502/504 and 62/63. Full-model comparisons use identical token histories.
 
